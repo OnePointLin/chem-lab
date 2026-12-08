@@ -92,10 +92,20 @@
   .tip.good{color:#3f9a5a;font-weight:bold}
   .stagewrap{flex:1 1 auto;min-height:0;width:100%;display:flex;align-items:center;justify-content:center}
   #stage{width:var(--gw);height:var(--gh);display:block;overflow:visible;flex:none}
-  .tools{flex:none;display:flex;gap:12px;justify-content:center;padding-bottom:calc(var(--safe-b) + 14px);padding-top:6px}
-  .tools .btn{min-width:110px}
+  .tools{flex:none;display:flex;gap:10px;align-items:center;justify-content:center;padding-bottom:calc(var(--safe-b) + 14px);padding-top:6px}
+  .tools .btn{min-width:96px}
   .hcount{display:inline-block;min-width:20px;margin-left:6px;padding:0 6px;border-radius:999px;background:#5aa9e6;color:#fff;font-size:12.5px;line-height:20px}
   .tube{cursor:pointer}
+  .sndwrap{display:flex;gap:8px;justify-content:center}
+  .sndbtn{width:42px;height:42px;border-radius:50%;border:2px solid var(--line);background:#fff;box-shadow:0 4px 0 var(--line);display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;touch-action:manipulation}
+  .sndbtn:active{transform:translateY(2px);box-shadow:0 2px 0 var(--line)}
+  .sndbtn svg{width:22px;height:22px}
+  .sndbtn .x{display:none}
+  .sndbtn.off{background:#f1f4f7}
+  .sndbtn.off .x{display:inline}
+  .sndbtn.off .w{display:none}
+  #titleSnd{margin-top:22px}
+  .ver{position:absolute;right:12px;bottom:calc(var(--safe-b) + 8px);text-align:right;font-size:11px;color:#a9b6c3;letter-spacing:1px;pointer-events:none}
 
   .modal{position:fixed;inset:0;background:rgba(75,69,102,.35);display:none;align-items:center;justify-content:center;z-index:80;padding:20px}
   .modal.on{display:flex}
@@ -140,6 +150,8 @@
   <svg class="hero" id="heroArt" viewBox="0 0 300 220"></svg>
   <h1>玫瑰金化學實驗室</h1>
   <button class="btn startbtn" id="goStart"><span class="mn">開始</span><span class="mp" id="progText"></span></button>
+  <div class="sndwrap" id="titleSnd"></div>
+  <div class="ver">v2026.12.08 23:02</div>
 </section>
 
 <!-- 地圖 -->
@@ -167,6 +179,7 @@
   <div class="tools">
     <button class="btn ghost small" id="undoBtn">上一步</button>
     <button class="btn ghost small" id="hintBtn">提示<span class="hcount" id="hintNum">0</span></button>
+    <div class="sndwrap" id="gameSnd"></div>
   </div>
 </section>
 
@@ -352,24 +365,136 @@ function layoutTubes(n){
   for(let j=0;j<m1;j++) POS.push([SW/2+(j-(m1-1)/2)*sp, ROW_Y[1]]);
 }
 
-/* ---------- 音效 ---------- */
-let AC=null;
-function tone(f,d,type,vol,delay){
+/* ---------- 聲音：背景音樂 + 音效（全部用 Web Audio 即時合成，不用外部檔案） ---------- */
+const SND_KEY=DEMO?'tube-demo-snd':'tube-snd';
+let SND={music:true,sfx:true};
+try{ const v=JSON.parse(localStorage.getItem(SND_KEY)); if(v) SND=Object.assign(SND,v); }catch(e){}
+function saveSnd(){ try{ localStorage.setItem(SND_KEY,JSON.stringify(SND)); }catch(e){} }
+const MUSIC_VOL=.15, SFX_VOL=.9;
+let AC=null, MG=null, SG=null, NB=null;
+function ac(){
+  if(AC){ if(AC.state==='suspended'&&!document.hidden) AC.resume().catch(()=>{}); return AC; }
   try{
-    if(!AC) AC=new (window.AudioContext||window.webkitAudioContext)();
-    const t=AC.currentTime+(delay||0), o=AC.createOscillator(), g=AC.createGain();
-    o.type=type||'sine'; o.frequency.setValueAtTime(f,t);
-    g.gain.setValueAtTime(vol||.08,t); g.gain.exponentialRampToValueAtTime(.0001,t+d);
-    o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t+d);
-  }catch(e){}
+    // iPhone 靜音鍵開著時也能出聲（iOS 17 以上支援）
+    try{ if(navigator.audioSession) navigator.audioSession.type='playback'; }catch(e){}
+    AC=new (window.AudioContext||window.webkitAudioContext)();
+    MG=AC.createGain(); SG=AC.createGain();
+    MG.gain.value=0; SG.gain.value=SND.sfx?SFX_VOL:0;
+    MG.connect(AC.destination); SG.connect(AC.destination);
+    NB=AC.createBuffer(1,AC.sampleRate*.5,AC.sampleRate);
+    const d=NB.getChannelData(0); for(let i=0;i<d.length;i++) d[i]=Math.random()*2-1;
+  }catch(e){ AC=null; }
+  return AC;
 }
+const mf=m=>440*Math.pow(2,(m-69)/12);
+function osc(dst,f,t,d,vol,type,f2,att){
+  const o=AC.createOscillator(), g=AC.createGain();
+  o.type=type||'sine'; o.frequency.setValueAtTime(f,t);
+  if(f2) o.frequency.exponentialRampToValueAtTime(f2,t+d);
+  g.gain.setValueAtTime(.0001,t); g.gain.linearRampToValueAtTime(vol,t+(att||.008)); g.gain.exponentialRampToValueAtTime(.0001,t+d);
+  o.connect(g); g.connect(dst); o.start(t); o.stop(t+d+.05);
+}
+function noise(dst,t,d,vol,freq,type){
+  const n=AC.createBufferSource(), f=AC.createBiquadFilter(), g=AC.createGain();
+  n.buffer=NB; f.type=type||'bandpass'; f.frequency.value=freq||1500;
+  g.gain.setValueAtTime(vol,t); g.gain.exponentialRampToValueAtTime(.0001,t+d);
+  n.connect(f); f.connect(g); g.connect(dst); n.start(t); n.stop(t+d+.02);
+}
+// 木琴般的音色
+function mallet(dst,m,t,d,vol){ osc(dst,mf(m),t,d,vol,'sine'); osc(dst,mf(m)*4,t,d*.25,vol*.18,'sine'); osc(dst,mf(m)*2,t,d*.5,vol*.12,'triangle'); }
+
+/* 背景音樂：輕快爵士二號（G 大調，搖擺八分音符，每小節兩個和弦，8 小節循環）
+   鋼琴旋律 + 走路貝斯 + 鋼琴切分和弦 + 爵士鼓（疊音鈸、邊擊、腳踏鈸） */
+const BPM=150, BEAT=60/BPM, SWING=.65;
+const B_MEL=[
+  [74,71,67,0,71,0,74,76],[79,0,76,72,0,74,72,69],[71,74,78,0,76,74,71,68],[69,0,0,72,74,0,78,0],
+  [79,78,79,0,74,0,77,0],[76,0,72,0,75,0,72,0],[71,0,74,78,76,0,74,0],[72,71,69,0,66,0,67,0]
+];
+const B_BASS=[[43,47,40,43],[45,47,50,48],[47,50,40,44],[45,48,50,42],[43,45,41,47],[48,52,51,48],[47,50,40,44],[45,48,50,42]];
+const CH={Gma:[55,59,62,66],Em:[52,55,59,62],Am:[57,60,64,67],D7:[54,57,60,64],Bm:[57,59,62,66],E7:[56,59,62,64],G7:[53,55,59,64],Cma:[55,59,60,64],Cm:[55,58,60,63]};
+const B_CHORD=[['Gma','Em'],['Am','D7'],['Bm','E7'],['Am','D7'],['Gma','G7'],['Cma','Cm'],['Bm','E7'],['Am','D7']];
+const BGM={step:0,t0:0,timer:null};
+function stepTime(i){ return BGM.t0+Math.floor(i/2)*BEAT+(i%2?BEAT*SWING:0); }
+// 鋼琴：清脆起音、慢慢消失
+function piano(dst,m,t,d,vol){ const f=mf(m); osc(dst,f,t,d,vol,'triangle',null,.004); osc(dst,f*2,t,d*.4,vol*.3,'sine',null,.003); osc(dst,f*3,t,d*.15,vol*.12,'sine',null,.002); }
+function bgmStep(i,t){
+  const k=i%64, bar=k>>3, s=k&7, beat=s>>1, off=s&1;
+  const ch=CH[B_CHORD[bar][beat<2?0:1]];
+  // 旋律
+  const m=B_MEL[bar][s];
+  if(m) piano(MG,m,t,off?BEAT*.9:BEAT*1.3,.32);
+  // 走路貝斯
+  if(!off) osc(MG,mf(B_BASS[bar][beat]),t,BEAT*.9,.55,'triangle',null,.012);
+  // 和弦：搶在第 2、4 拍的後半拍，短短的
+  if(s===3||s===7){ const nx=s===7?CH[B_CHORD[(bar+1)%8][0]]:CH[B_CHORD[bar][1]]; nx.forEach((c,j)=>piano(MG,c,t+j*.006,BEAT*.55,.045)); }
+  if(s===0&&bar%2===1) ch.forEach((c,j)=>piano(MG,c,t+j*.006,BEAT*.4,.03));
+  // 鼓
+  if(!off) noise(MG,t,.26,.045,8500,'highpass');                      // 疊音鈸
+  if(off&&(beat===1||beat===3)) noise(MG,t,.12,.032,9000,'highpass');
+  if(!off&&(beat===1||beat===3)) noise(MG,t,.04,.08,6500,'bandpass'); // 腳踏鈸
+  if(!off&&beat===3){ osc(MG,800,t,.04,.12,'square',400); noise(MG,t,.03,.06,3000,'bandpass'); } // 邊擊
+  if(s===0) osc(MG,95,t,.16,bar%4===0?.4:.22,'sine',48);              // 大鼓輕輕的
+  if(bar===7&&(s===5||s===6)) { noise(MG,t,.08,.1,1500,'bandpass'); osc(MG,200,t,.1,.15,'sine',140); } // 循環前的過門
+}
+function bgmStart(){
+  if(!AC||BGM.timer||!SND.music) return;
+  BGM.step=0; BGM.t0=AC.currentTime+.15;
+  const t=AC.currentTime; MG.gain.cancelScheduledValues(t); MG.gain.setValueAtTime(0,t); MG.gain.linearRampToValueAtTime(MUSIC_VOL,t+1.2);
+  BGM.timer=setInterval(()=>{
+    if(!AC||AC.state!=='running') return;
+    const now=AC.currentTime;
+    if(stepTime(BGM.step)<now-.05){ BGM.step=BGM.step-(BGM.step%2); BGM.t0=now+.05-Math.floor(BGM.step/2)*BEAT; }   // 暫停回來後重新對齊
+    while(stepTime(BGM.step)<now+.25){ bgmStep(BGM.step,stepTime(BGM.step)); BGM.step++; }
+  },60);
+}
+function bgmStop(){
+  if(BGM.timer){ clearInterval(BGM.timer); BGM.timer=null; }
+  if(AC){ const t=AC.currentTime; MG.gain.cancelScheduledValues(t); MG.gain.setValueAtTime(MG.gain.value,t); MG.gain.linearRampToValueAtTime(0,t+.3); }
+}
+// 過關時先把音樂壓低，讓過關音效聽得清楚
+function bgmDuck(sec){
+  if(!AC||!BGM.timer) return; const t=AC.currentTime;
+  MG.gain.cancelScheduledValues(t); MG.gain.setValueAtTime(MG.gain.value,t);
+  MG.gain.linearRampToValueAtTime(MUSIC_VOL*.2,t+.15); MG.gain.setValueAtTime(MUSIC_VOL*.2,t+sec); MG.gain.linearRampToValueAtTime(MUSIC_VOL,t+sec+1.2);
+}
+function applySnd(){
+  if(AC) SG.gain.setValueAtTime(SND.sfx?SFX_VOL:0,AC.currentTime);
+  if(SND.music) bgmStart(); else bgmStop();
+  document.querySelectorAll('.sndbtn').forEach(b=>b.classList.toggle('off',!SND[b.dataset.snd]));
+}
+function play(fn){ if(!SND.sfx||!ac()) return; try{ fn(AC.currentTime+.005); }catch(e){} }
 const sfx={
-  pick(){ tone(660,.08,'triangle',.06); },
-  pour(){ [0,1,2,3].forEach(k=>tone(420+k*70,.09,'sine',.07,k*.06)); },
-  nope(){ tone(300,.12,'triangle',.07); tone(240,.16,'triangle',.07,.1); },
-  done(){ tone(988,.12,'triangle',.08); tone(1318,.2,'triangle',.08,.09); },
-  win(){ [523,659,784,1046,1318].forEach((f,i)=>tone(f,.22,'triangle',.1,i*.1)); },
+  tap(){ play(t=>osc(SG,880,t,.06,.05,'triangle')); },
+  // 拿起試管：玻璃叮一聲
+  pick(){ play(t=>{ osc(SG,1760,t,.18,.09,'sine'); osc(SG,2637,t,.1,.04,'sine'); }); },
+  // 倒水：咕嚕咕嚕，目標試管越滿音越高
+  pour(n,lvl){ play(t=>{
+    noise(SG,t,.32+.06*n,.05,900,'lowpass');
+    for(let k=0;k<n*3;k++){ const f=300+(lvl*3+k)*38+((k*53)%40); osc(SG,f,t+k*.07,.09,.12,'sine',f*1.6,.004); }
+  }); },
+  nope(){ play(t=>{ osc(SG,260,t,.14,.1,'triangle',200); osc(SG,200,t+.1,.18,.1,'triangle',150); }); },
+  // 完成一支：塞上軟木塞 + 叮叮
+  done(){ play(t=>{ osc(SG,180,t,.08,.2,'sine',90); noise(SG,t,.05,.12,2500); mallet(SG,84,t+.06,.35,.22); mallet(SG,88,t+.14,.35,.22); mallet(SG,91,t+.22,.5,.22); }); },
+  win(){ play(t=>{ [72,76,79,84,79,84,88].forEach((m,i)=>mallet(SG,m,t+i*.1,.5,.28)); [60,64,67,72].forEach(m=>osc(SG,mf(m),t+.7,1.2,.06,'triangle')); for(let k=0;k<6;k++) osc(SG,900+k*160,t+.15+k*.09,.12,.05,'sine',1800+k*200); }); },
+  undo(){ play(t=>{ osc(SG,700,t,.16,.08,'triangle',420); }); },
+  hint(){ play(t=>{ [88,91,96].forEach((m,i)=>osc(SG,mf(m),t+i*.07,.25,.07,'sine')); }); },
+  lock(){ play(t=>osc(SG,220,t,.12,.08,'triangle',180)); },
 };
+// 第一次碰螢幕時開始播放（手機瀏覽器規定要先有點擊）
+function audioKick(){ if(!ac()) return; if(AC.state==='running') bgmStart(); else AC.resume().then(()=>bgmStart()).catch(()=>{}); }
+['pointerdown','touchend','click','keydown'].forEach(ev=>document.addEventListener(ev,audioKick,true));
+// 切到別的 App 或關掉螢幕時暫停，回來再繼續
+document.addEventListener('visibilitychange',()=>{ if(!AC) return; if(document.hidden) AC.suspend().catch(()=>{}); else AC.resume().catch(()=>{}); });
+const ICO_MUSIC=`<svg viewBox="0 0 24 24"><path d="M9 17 V5 L19 3 V15" fill="none" stroke="#4b4566" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><ellipse cx="6.5" cy="17.5" rx="3.2" ry="2.6" fill="#5aa9e6"/><ellipse cx="16.5" cy="15.5" rx="3.2" ry="2.6" fill="#5aa9e6"/><path class="x" d="M3 3 L21 21" stroke="#d0564a" stroke-width="2.6" stroke-linecap="round"/></svg>`;
+const ICO_SFX=`<svg viewBox="0 0 24 24"><path d="M3 9 H7 L12 4.5 V19.5 L7 15 H3Z" fill="#5aa9e6"/><path class="w" d="M15.5 8.5 Q18 12 15.5 15.5 M18 6 Q22.5 12 18 18" fill="none" stroke="#4b4566" stroke-width="2.2" stroke-linecap="round"/><path class="x" d="M15.5 9 L21 15 M21 9 L15.5 15" stroke="#d0564a" stroke-width="2.4" stroke-linecap="round"/></svg>`;
+function sndBtns(){ return `<button class="sndbtn" data-snd="music" aria-label="背景音樂">${ICO_MUSIC}</button><button class="sndbtn" data-snd="sfx" aria-label="音效">${ICO_SFX}</button>`; }
+document.addEventListener('click',e=>{
+  const b=e.target.closest('.sndbtn'); if(!b) return;
+  const k=b.dataset.snd; SND[k]=!SND[k]; saveSnd(); ac(); applySnd();
+  if(k==='sfx'&&SND.sfx) sfx.tap();
+});
+// 一般按鈕的點擊聲
+document.addEventListener('pointerdown',e=>{ if(e.target.closest('.btn')) sfx.tap(); },true);
 
 /* ---------- 遊戲 ---------- */
 let cur=0, LV=null, T=null, hist=[], sel=-1, busy=false, won=false, token=0;
@@ -439,7 +564,7 @@ async function pourAnim(i,j,n,color){
   // 倒水：水柱
   const before=T[j].length;
   pour(T,i,j);
-  sfx.pour();
+  sfx.pour(n,before);
   const fx=$('gFx');
   const topY=ty-(3+SEG*(before+n))*TS;
   fx.innerHTML=`<rect id="stream" x="${mouthX-3}" y="${mouthY}" width="6" height="0" rx="3" fill="${LQ[color]}"/>`;
@@ -470,7 +595,7 @@ async function tapTube(i){
   if(busy||won) return;
   clearHintMark();
   if(sel<0){
-    if(!T[i].length){ shake(i); return; }
+    if(!T[i].length){ sfx.nope(); shake(i); return; }
     if(isDone(T[i])){ setTip('這支已經完成了'); shake(i); return; }
     sel=i; sfx.pick(); placeTube(i,-18,0); return;
   }
@@ -501,7 +626,7 @@ function afterMove(j){
   if(!any) setTip('沒有可以倒的了，按上一步或重來','bad');
 }
 function win(){
-  won=true; sfx.win();
+  won=true; bgmDuck(2.2); sfx.win();
   setTip('顏色都排好了！','good');
   if(cur===cleared&&cleared<TOTAL){ cleared++; lsSet(KEY_CLEAR,cleared); }
   const last=cur===TOTAL-1;
@@ -517,7 +642,7 @@ function win(){
 $('undoBtn').onclick=()=>{
   if(busy||won||!hist.length) return;
   clearHintMark();
-  T=hist.pop(); sel=-1; redrawAll(); setTip(''); updateHint();
+  T=hist.pop(); sel=-1; redrawAll(); setTip(''); updateHint(); sfx.undo();
 };
 $('hintBtn').onclick=()=>{
   if(busy||won) return;
@@ -528,7 +653,7 @@ $('hintBtn').onclick=()=>{
   hintsUsed++; lsSet(KEY_HINT,hintsUsed); updateHint();
   const [a,b]=r.path[0];
   if(sel>=0) placeTube(sel,0,0);
-  sel=a; placeTube(a,-18,0); sfx.pick();
+  sel=a; placeTube(a,-18,0); sfx.hint();
   hintMark=b;
   const [x,y]=POS[b];
   $('gFx').innerHTML=`<g id="hintArrow" transform="translate(${x} ${y-(TH+34)*TS})" pointer-events="none"><g class="bob"><path d="M-11 -14 H11 V0 H19 L0 18 L-19 0 H-11Z" fill="#ffc94d" stroke="#e0a020" stroke-width="3" stroke-linejoin="round"/></g></g>`;
@@ -695,7 +820,7 @@ function buildMap(){
 $('mapScroll').addEventListener('scroll',()=>{ if(!mapRAF) mapRAF=requestAnimationFrame(updateChunks); },{passive:true});
 $('mapWorld').addEventListener('click',e=>{
   const n=e.target.closest('.node'); if(!n) return;
-  if(n.classList.contains('lock')){ n.classList.remove('nudge'); void n.getBBox(); n.classList.add('nudge'); return; }
+  if(n.classList.contains('lock')){ sfx.lock(); n.classList.remove('nudge'); void n.getBBox(); n.classList.add('nudge'); return; }
   startLevel(+n.dataset.lv);
 });
 $('goNow').onclick=()=>scrollToNow(true);
@@ -799,6 +924,7 @@ $('winNext').onclick=()=>startLevel(cur+1);
 $('winCert').onclick=()=>{ $('winModal').classList.remove('on'); showCert(); };
 
 $('globalDefs').innerHTML=CLIP;
+$('titleSnd').innerHTML=sndBtns(); $('gameSnd').innerHTML=sndBtns(); applySnd();
 $('heroArt').innerHTML=heroArt();
 $('winArt').innerHTML=winArt();
 updateTitle();
